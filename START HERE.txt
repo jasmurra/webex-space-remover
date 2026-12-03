@@ -1,0 +1,28 @@
+Webex Space Remover
+
+This runs on your Mac in a browser tab. Paste your own Webex token. The token
+is not saved and is not uploaded to GitHub.
+
+Install
+1. Unzip this folder anywhere (Downloads is fine).
+2. Double-click start.command.
+3. If macOS blocks it: System Settings → Privacy & Security → Open Anyway.
+4. Paste a Webex token for a moderator of both spaces, paste emails, then remove.
+
+You need Python 3 on the Mac (the python3 command). First launch creates a
+local .venv in this folder.
+
+Updates
+After this first zip, you do not need another zip.
+Restart start.command. If GitHub has a newer VERSION, this copy updates itself.
+
+What stays on this computer
+• Your Webex token
+• Pasted emails and who you unchecked
+• Removal results on the page
+
+What is the same for everyone
+• The app itself (after they update)
+• The Internal and Partner Webex space IDs in the tool
+Those spaces are live in Webex. If someone else already removed a person, they
+will not be in the space the next time you look them up.

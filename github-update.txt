@@ -1,0 +1,4 @@
+# GitHub source used by start.command.
+# Coworkers do not log into this repo if it is public. HTTPS, no tokens.
+repo=jasmurra/webex-space-remover
+branch=main
