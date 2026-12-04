@@ -6,17 +6,24 @@ is removed from the partner space. The token is used only in memory.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from pathlib import Path
 
 import requests
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
+
+APP_DIR = Path(__file__).resolve().parent
 
 PORT = 8778
 WEBEX_API = "https://webexapis.com/v1"
@@ -530,7 +537,9 @@ HTML = """<!DOCTYPE html>
     * { box-sizing: border-box; }
     body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--text); }
     .wrap { max-width:980px; margin:0 auto; padding:2rem 1.25rem 3rem; }
-    h1 { font-size:1.4rem; margin:0 0 .25rem; }
+    .title-row { display:flex; justify-content:space-between; align-items:center; gap:.8rem; flex-wrap:wrap; margin-bottom:.25rem; }
+    h1 { font-size:1.4rem; margin:0; }
+    .pill { display:inline-block; margin-left:.4rem; padding:.12rem .45rem; border:1px solid var(--border); border-radius:999px; font-size:.75rem; font-weight:650; color:var(--muted); vertical-align:middle; }
     p { color:var(--muted); line-height:1.45; }
     .panel { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:1rem 1.1rem; margin-bottom:1rem; }
     label { display:block; font-size:.82rem; color:var(--muted); margin-bottom:.3rem; }
@@ -580,7 +589,10 @@ HTML = """<!DOCTYPE html>
 </head>
 <body>
   <div class="wrap">
-    <h1>Webex space remover</h1>
+    <div class="title-row">
+      <h1>Webex space remover <span class="pill" id="appVersion">Version …</span></h1>
+      <button id="update" class="secondary" type="button">Check for updates</button>
+    </div>
     <p>Paste every email into the one box below. The tool sorts by domain: <strong style="color:var(--text)">@cisco.com</strong> leaves Internal, every other domain leaves Partner. Choose whether to remove everyone, Cisco only, or partners only. Look up Cisco names first, then uncheck anyone who should stay. The token is not saved.</p>
     <div class="panel">
       <label for="token">Webex token</label>
@@ -627,6 +639,8 @@ HTML = """<!DOCTYPE html>
     const tokenEl = document.getElementById("token");
     const emailsEl = document.getElementById("emails");
     const runBtn = document.getElementById("run");
+    const updateBtn = document.getElementById("update");
+    const appVersionEl = document.getElementById("appVersion");
     const lookupBtn = document.getElementById("lookup");
     const checkAllBtn = document.getElementById("check-all");
     const keepAllBtn = document.getElementById("keep-all");
@@ -827,6 +841,49 @@ HTML = """<!DOCTYPE html>
       busy = isBusy;
       runBtn.disabled = isBusy;
       lookupBtn.disabled = isBusy;
+      updateBtn.disabled = isBusy;
+    }
+    async function loadVersion() {
+      try {
+        const data = await fetch("/api/version").then((r) => r.json());
+        if (data.version) appVersionEl.textContent = "Version " + data.version;
+      } catch (err) {}
+    }
+    async function checkUpdates() {
+      setStatus("Checking GitHub for a newer version.", true);
+      updateBtn.disabled = true;
+      try {
+        const response = await fetch("/api/update/check", { method: "POST" });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const detail = data.detail;
+          throw new Error(typeof detail === "string" ? detail : "Update check failed (" + response.status + ").");
+        }
+        setStatus(data.message || "", Boolean(data.updating));
+        if (!data.updating) {
+          updateBtn.disabled = busy;
+          return;
+        }
+        let tries = 0;
+        const tick = setInterval(async () => {
+          tries += 1;
+          try {
+            const ver = await fetch("/api/version").then((r) => r.json());
+            if (data.version && ver.version === data.version) {
+              clearInterval(tick);
+              location.reload();
+              return;
+            }
+          } catch (err) {}
+          if (tries > 24) {
+            clearInterval(tick);
+            location.reload();
+          }
+        }, 1500);
+      } catch (err) {
+        setStatus(String(err.message || err), false);
+        updateBtn.disabled = false;
+      }
     }
     function setStatus(text, isBusy) {
       statusEl.textContent = text;
@@ -995,8 +1052,10 @@ HTML = """<!DOCTYPE html>
       el.addEventListener("change", applyScopeUi);
     });
     runBtn.addEventListener("click", removePeople);
+    updateBtn.addEventListener("click", checkUpdates);
     setCount();
     applyScopeUi();
+    loadVersion();
   </script>
 </body>
 </html>
@@ -1024,6 +1083,113 @@ def lookup_names(body: RemoveBody) -> StreamingResponse:
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _read_app_version() -> str:
+    try:
+        text = (APP_DIR / "VERSION").read_text(encoding="utf-8").strip().splitlines()
+    except OSError:
+        return "0.0"
+    return (text[0].strip() if text else "") or "0.0"
+
+
+@app.get("/api/version")
+def api_version() -> dict[str, str]:
+    return {"version": _read_app_version()}
+
+
+_update_check_lock = threading.Lock()
+
+
+def _apply_github_update() -> None:
+    time.sleep(0.8)
+    try:
+        env = dict(os.environ)
+        env.pop("WEBEX_REMOVER_SKIP_UPDATE", None)
+        subprocess.run(
+            [sys.executable, str(APP_DIR / "update_from_github.py")],
+            cwd=str(APP_DIR),
+            env=env,
+            timeout=180,
+            check=False,
+        )
+        time.sleep(0.4)
+        os.execv(sys.executable, [sys.executable, str(APP_DIR / "app.py")])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if _update_check_lock.locked():
+            _update_check_lock.release()
+
+
+@app.post("/api/update/check")
+def api_update_check() -> dict[str, object]:
+    if not _update_check_lock.acquire(blocking=False):
+        return {
+            "ok": True,
+            "updating": True,
+            "version": _read_app_version(),
+            "message": "An update check is already running.",
+        }
+    try:
+        from update_from_github import fetch_public_version, is_newer, load_config, working_tree_dirty
+
+        config = load_config()
+        repo = str(config.get("repo") or "").strip()
+        branch = str(config.get("branch") or "main").strip() or "main"
+        if not repo:
+            _update_check_lock.release()
+            raise HTTPException(400, "GitHub updates are not configured.")
+        remote_version = fetch_public_version(repo, branch)
+        current = _read_app_version()
+        if not remote_version:
+            _update_check_lock.release()
+            return {
+                "ok": True,
+                "updating": False,
+                "reachable": False,
+                "version": current,
+                "message": (
+                    f"GitHub was unreachable, so this copy was not checked. "
+                    f"You are still on Version {current}."
+                ),
+            }
+        if not is_newer(remote_version, current):
+            _update_check_lock.release()
+            return {
+                "ok": True,
+                "updating": False,
+                "version": current,
+                "message": f"Version {current} is already current.",
+            }
+        if working_tree_dirty():
+            _update_check_lock.release()
+            return {
+                "ok": True,
+                "updating": False,
+                "localWork": True,
+                "version": current,
+                "message": (
+                    f"This copy has local work, so it stays on Version {current}. "
+                    f"GitHub {remote_version} was not installed."
+                ),
+            }
+        threading.Thread(target=_apply_github_update, daemon=True).start()
+        return {
+            "ok": True,
+            "updating": True,
+            "version": remote_version,
+            "message": (
+                f"Updating to Version {remote_version}. The page will reload. "
+                "Paste the token and emails again after it comes back."
+            ),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if _update_check_lock.locked():
+            _update_check_lock.release()
+        raise HTTPException(500, f"Could not check for updates: {exc}") from exc
 
 
 if __name__ == "__main__":

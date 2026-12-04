@@ -14,7 +14,8 @@ local .venv in this folder.
 
 Updates
 After this first zip, you do not need another zip.
-Restart start.command. If GitHub has a newer VERSION, this copy updates itself.
+Click Check for updates on the page, or restart start.command.
+If GitHub has a newer VERSION, this copy updates itself.
 
 What stays on this computer
 • Your Webex token
